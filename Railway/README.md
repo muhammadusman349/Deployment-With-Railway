@@ -4,102 +4,171 @@ This guide explains how to deploy a **Django project** to [Railway](https://rail
 
 ---
 
-## 📂 Project Setup Files
+## 📦 Required files in your repo
 
-Before deploying, ensure your repository contains the following essential files:
+- __Procfile__ (required)
+  ```procfile
+  web: gunicorn your_project.wsgi --log-file -
+  ```
 
-### 1️⃣ `conf/settings.py`
-- Configure **`ALLOWED_HOSTS`** to include Railway's domain.
-- Set database configuration for production.
-- Example:
+- __requirements.txt__ (must include)
+  ```text
+  Django>=4.0
+  gunicorn
+  whitenoise
+  dj-database-url
+  psycopg2-binary
+  ```
+
+- __runtime.txt__ (optional; pins Python)
+  ```text
+  python-3.11.9
+  ```
+
+- __Aptfile__ (optional; OS packages if needed)
+  ```text
+  libpq-dev
+  ```
+
+- __build_files.sh__ (optional; post-install tasks)
+  ```bash
+  #!/usr/bin/env bash
+  set -e
+  pip install -r requirements.txt
+  python manage.py collectstatic --noinput
+  python manage.py migrate
+  ```
+  Make it executable locally if you use it:
+  ```bash
+  chmod +x build_files.sh
+  ```
+
+---
+
+## ⚙️ Django settings for production (`conf/settings.py` or your settings module)
+
+Update the following (adjust module names to your project):
+
 ```python
-ALLOWED_HOSTS = ["your-railway-domain.up.railway.app", "localhost"]
-2️⃣ Procfile
-Defines the process to run your Django app:
-web: gunicorn your_project.wsgi
+import os
+from pathlib import Path
+import dj_database_url
 
-3️⃣ Aptfile
-List of Ubuntu packages needed:
-python3-dev
-libpq-dev
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-4️⃣ runtime.txt
-Specifies the Python version:
-python-3.9.13
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "unsafe-dev-secret")
+DEBUG = os.environ.get("DJANGO_DEBUG", "False") == "True"
 
-5️⃣ build_files.sh (optional)
-Custom build script:
-pip install -r requirements.txt
-python manage.py collectstatic --noinput
-python manage.py migrate
+ALLOWED_HOSTS = [
+    "localhost",
+    "127.0.0.1",
+    ".up.railway.app",  # any Railway default domain
+]
 
-# Make it executable:
-chmod +x build_files.sh
+CSRF_TRUSTED_ORIGINS = [
+    "https://*.up.railway.app",
+]
 
-## 🛠 Railway Deployment Steps
-Step 1: Prepare Your Repository
-Commit all required config files (Procfile, runtime.txt, etc.).
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 
-** Do NOT commit .env — store sensitive variables in Railway dashboard.
+# Whitenoise for static files
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    # ... the rest of your middleware
+]
+STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
 
-### Step 2: Create a Railway Project
-Sign in to Railway.
+# Database from DATABASE_URL
+DATABASES = {
+    "default": dj_database_url.config(conn_max_age=600, ssl_require=True)
+}
+```
 
-Click "New Project" → "Deploy from GitHub repo".
+If you serve user uploads, use external storage (e.g., S3). Railway’s ephemeral filesystem is not suitable for persistent media.
 
-Select your repository.
+---
 
-###Step 3: Configure Environment Variables
-Go to Project → Variables.
+## 🛠️ Deploy steps on Railway
 
-Add:
+1) __Prepare your repo__
+   - Commit `Procfile`, `requirements.txt`, and optional files.
+   - Do NOT commit `.env` secrets.
 
-SECRET_KEY → Your Django secret key.
+2) __Create a Railway project__
+   - New Project → Deploy from GitHub → select your repo/branch.
 
-DEBUG → False.
+3) __Add a PostgreSQL database__ (recommended)
+   - Add Plugin → PostgreSQL → Railway will inject `DATABASE_URL` automatically.
 
-DATABASE_URL → Provided by Railway when using PostgreSQL.
+4) __Configure variables__ (Project → Variables)
+   - `DJANGO_SECRET_KEY` → your strong secret
+   - `DJANGO_DEBUG` → `False`
+   - Any API keys your app needs
 
-Any other API keys your project needs.
+5) __Build & start configuration__
+   - If you use `build_files.sh`, set Build Command: `bash build_files.sh`
+   - Otherwise, Railway will install from `requirements.txt` and use the `Procfile` start command.
 
-### Step 4: Configure Deployment Settings
-Set Root Directory if your project is not in the root.
+6) __First deploy__
+   - Push to the linked branch; Railway auto-deploys.
+   - Open Logs to monitor build and runtime output.
 
-Set Build Command (if using build_files.sh):
-bash build_files.sh
-Ensure Start Command is from your Procfile.
+7) __Run migrations & collect static__
+   - If not using `build_files.sh` for this, run from Railway shell:
+     ```bash
+     railway run python manage.py migrate
+     railway run python manage.py collectstatic --noinput
+     ```
 
-### Step 5: Deploy
-Railway deploys automatically on push to the linked branch.
+8) __Open your app__
+   - Use the Railway-provided domain, or set a custom domain in Settings.
 
-Monitor logs in Deployments and Logs tabs.
+---
 
-### Step 6: Database Setup
-If using PostgreSQL:
-railway run python manage.py migrate
-✅ Post-Deployment
-Access your app via the Railway-provided domain.
+## 🔁 Continuous deployment
 
-Add a custom domain in Settings.
+- Every push to the tracked branch triggers a new deployment.
+- Use Railway Environments/Branches to stage changes if desired.
 
-Enable automatic deployments from a specific branch.
+---
 
-🐛 Troubleshooting
-Build fails? → Check logs for missing dependencies.
+## 🧪 Local development `.env` example
 
-Static files not loading? → Ensure collectstatic is run and Whitenoise is set up.
-
-Database errors? → Verify DATABASE_URL and run migrations.
-
-📌 Example .env (for local dev)
-
-SECRET_KEY=your_secret_key
-DEBUG=True
+```env
+DJANGO_SECRET_KEY=your_local_secret
+DJANGO_DEBUG=True
 DATABASE_URL=postgresql://user:pass@localhost:5432/dbname
-📖 References
+```
 
-Django Deployment Checklist
-Railway Docs
+---
 
-Author:Muhammad Usman
+## 🐛 Troubleshooting
+
+- __Build fails__
+  - Check missing OS deps → add to `Aptfile`.
+  - Confirm `requirements.txt` installs locally.
+
+- __Static files not loading__
+  - Ensure Whitenoise middleware is enabled and `collectstatic` ran.
+  - Confirm `STATIC_ROOT` and files exist after deploy.
+
+- __Database errors__
+  - Verify `DATABASE_URL` exists (plugin added) and migrations ran.
+
+- __400/403 CSRF issues__
+  - Add your domain to `CSRF_TRUSTED_ORIGINS` and `ALLOWED_HOSTS`.
+
+- __App not starting__
+  - Procfile path/project import must match: `web: gunicorn your_project.wsgi`.
+
+---
+
+## 📖 References
+
+- Django Deployment Checklist: https://docs.djangoproject.com/en/stable/howto/deployment/checklist/
+- Railway Docs: https://docs.railway.app/
+
+Author: Muhammad Usman
 License: Unlicense
